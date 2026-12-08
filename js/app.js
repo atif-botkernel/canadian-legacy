@@ -526,8 +526,34 @@ function setupReel() {
   let paused = reduce;
   let holdStart = 0;
 
+  // Mobile Safari often blocks the first play() until a gesture. Keep every
+  // autoplay-friendly flag set, and retry if the first attempt is rejected.
+  video.defaultMuted = true;
   video.muted = true;
   video.playsInline = true;
+  video.setAttribute("muted", "");
+  video.setAttribute("playsinline", "");
+  video.setAttribute("webkit-playsinline", "");
+  video.dataset.clip = "0";
+
+  function ensurePlaying() {
+    if (paused || index >= films.length) return;
+    if (!video.paused && !video.ended) return;
+    video.muted = true;
+    const attempt = video.play();
+    if (attempt && typeof attempt.catch === "function") {
+      attempt.catch(() => {
+        const kick = () => {
+          video.muted = true;
+          video.play().catch(() => {});
+        };
+        document.addEventListener("touchstart", kick, { once: true, passive: true });
+        document.addEventListener("pointerdown", kick, { once: true });
+        document.addEventListener("scroll", kick, { once: true, passive: true });
+        window.addEventListener("pageshow", kick, { once: true });
+      });
+    }
+  }
 
   function setBar(ratio) {
     if (!bar) return;
@@ -584,9 +610,10 @@ function setupReel() {
     }
     video.dataset.clip = String(n);
     video.src = films[n];
-    video.addEventListener("loadeddata", () => {
-      if (my === token) done();
-    }, { once: true });
+    video.load();
+    const ready = () => { if (my === token) done(); };
+    if (video.readyState >= 2) ready();
+    else video.addEventListener("loadeddata", ready, { once: true });
   }
 
   function playIndex(i) {
@@ -598,9 +625,9 @@ function setupReel() {
       return;
     }
     loadClip(index, () => {
-      video.currentTime = 0;
+      try { video.currentTime = 0; } catch (_) {}
       if (paused) video.pause();
-      else video.play().catch(() => {});
+      else ensurePlaying();
     });
   }
 
@@ -614,7 +641,17 @@ function setupReel() {
     playIndex(index + 1);
   });
 
-  playIndex(0);
+  // First clip is already in the HTML with autoplay; sync UI and keep it going.
+  paint(0);
+  if (!reduce) ensurePlaying();
+  else playIndex(0);
+  if (!reduce && video.readyState < 2) {
+    video.addEventListener("loadeddata", () => ensurePlaying(), { once: true });
+    video.addEventListener("canplay", () => ensurePlaying(), { once: true });
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) ensurePlaying();
+  });
   syncPauseLabels();
   dots.forEach((dot, i) => dot.addEventListener("click", () => playIndex(i)));
   document.querySelector(".reel-prev")?.addEventListener("click", () => playIndex(index - 1));
@@ -625,7 +662,7 @@ function setupReel() {
     stage?.classList.toggle("is-paused", paused);
     if (paused) video.pause();
     else if (index >= films.length) playIndex(index);
-    else video.play().catch(() => {});
+    else ensurePlaying();
   });
 }
 
